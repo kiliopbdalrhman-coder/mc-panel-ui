@@ -71,17 +71,30 @@ async function resolveCodespace(env) {
     return { cs: res.body };
   }
 
-  const targetRepo = (env.GITHUB_REPO || "kiliopbdalrhman-coder/minecraft-paper-26.2").toLowerCase();
+  const targetRepo = (env.GITHUB_REPO || "kiliopbdalrhman-coder/minecraft-paper-26.2").trim();
+  const repoRes = await ghFetch(`/repos/${targetRepo}/codespaces?per_page=30`, env);
+  if (repoRes.ok && (repoRes.body?.codespaces || []).length) {
+    const repoMatches = repoRes.body.codespaces.sort(
+      (a, b) => new Date(b.last_used_at || b.created_at) - new Date(a.last_used_at || a.created_at)
+    );
+    return { cs: repoMatches[0] };
+  }
+
+  const targetLower = targetRepo.toLowerCase();
   const res = await ghFetch("/user/codespaces?per_page=30", env);
-  if (!res.ok) return { error: res };
+  if (!res.ok) return { error: repoRes.ok ? res : repoRes };
 
   const all = res.body?.codespaces || [];
   const matches = all
-    .filter((c) => (c.repository?.full_name || "").toLowerCase() === targetRepo)
+    .filter((c) => (c.repository?.full_name || "").toLowerCase() === targetLower)
     .sort((a, b) => new Date(b.last_used_at || b.created_at) - new Date(a.last_used_at || a.created_at));
 
   if (!matches.length) {
-    return { error: { status: 404, body: { message: `No codespace found for ${targetRepo}` } } };
+    const others = [...new Set(all.map((c) => c.repository?.full_name || c.name))].join(", ");
+    const msg = others
+      ? `No codespace found for ${targetRepo}. Found: ${others}`
+      : `No codespace found for ${targetRepo}`;
+    return { error: { status: 404, body: { message: msg } } };
   }
   return { cs: matches[0] };
 }

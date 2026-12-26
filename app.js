@@ -108,6 +108,7 @@
       starting: "جاري التشغيل...",
       online: "شغال ومتاح",
       stopping: "جاري الإيقاف...",
+      missing: "لا يوجد Codespace بعد",
       error: "تعذر الاتصال",
     };
     el.statusText.textContent = customLabel || labels[state] || state;
@@ -137,6 +138,16 @@
       el.startBtn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>جاري حفظ العالم وإدخاله للنوم...</span>`;
       el.stopBtn.hidden = true;
       startBootTimer("جاري إيقاف السيرفر بأمان...");
+    } else if (state === "missing") {
+      el.startBtn.disabled = false;
+      el.startBtn.innerHTML = `
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+        <span>إنشاء Codespace وتشغيل السيرفر</span>`;
+      el.stopBtn.hidden = true;
+      stopBootTimer();
+      el.playersValue.textContent = "—";
     } else {
       el.startBtn.disabled = false;
       el.startBtn.innerHTML = `
@@ -223,30 +234,77 @@
     return data;
   }
 
-  async function githubRequest(path, method = "GET") {
+  async function githubRequest(path, method = "GET", body = undefined) {
     if (!config.token) throw new Error("أضف GitHub Token في الإعدادات.");
+    const headers = {
+      Authorization: `Bearer ${config.token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     const resp = await fetch(`https://api.github.com${path}`, {
       method,
-      headers: {
-        Authorization: `Bearer ${config.token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.message || `خطأ GitHub HTTP ${resp.status}`);
+    if (!resp.ok) {
+      const err = new Error(data.message || `خطأ GitHub HTTP ${resp.status}`);
+      err.status = resp.status;
+      throw err;
+    }
     return data;
   }
 
   async function resolveOwnerCodespace() {
-    const data = await githubRequest("/user/codespaces?per_page=30");
-    const target = (config.repo || DEFAULT_REPO).toLowerCase();
-    const matches = (data.codespaces || [])
-      .filter((c) => (c.repository?.full_name || "").toLowerCase() === target)
-      .sort((a, b) => new Date(b.last_used_at || b.created_at) - new Date(a.last_used_at || a.created_at));
-    if (!matches.length) throw new Error(`لم يتم العثور على Codespace لمشروع ${target}`);
-    activeCodespaceName = matches[0].name;
-    return matches[0];
+    const target = (config.repo || DEFAULT_REPO).trim();
+    const targetLower = target.toLowerCase();
+
+    // 1. First query the repository-scoped endpoint (best match for fine-grained PATs).
+    let repoErr = null;
+    try {
+      const repoData = await githubRequest(`/repos/${target}/codespaces?per_page=30`);
+      const repoMatches = (repoData.codespaces || []).sort(
+        (a, b) => new Date(b.last_used_at || b.created_at) - new Date(a.last_used_at || a.created_at)
+      );
+      if (repoMatches.length) {
+        activeCodespaceName = repoMatches[0].name;
+        return repoMatches[0];
+      }
+    } catch (err) {
+      repoErr = err;
+    }
+
+    // 2. Fallback: check /user/codespaces to match case-insensitively or show other repos found.
+    try {
+      const allData = await githubRequest("/user/codespaces?per_page=30");
+      const allList = allData.codespaces || [];
+      const matches = allList
+        .filter((c) => (c.repository?.full_name || "").toLowerCase() === targetLower)
+        .sort((a, b) => new Date(b.last_used_at || b.created_at) - new Date(a.last_used_at || a.created_at));
+      if (matches.length) {
+        activeCodespaceName = matches[0].name;
+        return matches[0];
+      }
+      if (allList.length > 0) {
+        const otherRepos = [...new Set(allList.map((c) => c.repository?.full_name || c.name))].join("، ");
+        const err = new Error(`ما كاينش Codespace لـ ${target}. الموجود في حسابك: ${otherRepos}`);
+        err.code = "OTHER_REPO_EXISTS";
+        throw err;
+      }
+    } catch (err) {
+      if (err.code === "OTHER_REPO_EXISTS") throw err;
+      if (repoErr) throw repoErr;
+      throw err;
+    }
+
+    if (repoErr && (repoErr.status === 403 || repoErr.status === 401)) {
+      throw repoErr;
+    }
+
+    const notFoundErr = new Error(`ما كاينش أي Codespace بعد لمشروع ${target} — اضغط الزر الأخضر لإنشائه وتشغيله تلقائياً.`);
+    notFoundErr.code = "NO_CODESPACE";
+    throw notFoundErr;
   }
 
   async function refreshStatus({ silent = false } = {}) {
@@ -281,8 +339,14 @@
         schedulePoll(20000);
       }
     } catch (err) {
-      setStatusUI("error");
       el.lastCheckedValue.textContent = formatTimeNow();
+      if (err.code === "NO_CODESPACE") {
+        activeCodespaceName = null;
+        setStatusUI("missing", "لا يوجد Codespace بعد");
+        if (!silent) showToast("التوكن شغال ✅ — اضغط الزر الأخضر لإنشاء السيرفر وتشغيله!");
+        return;
+      }
+      setStatusUI("error");
       if (!silent) showToast(err.message || "تعذر جلب حالة السيرفر", true);
     }
   }
@@ -316,17 +380,40 @@
     }
 
     try {
+      const wasMissing = currentState === "missing";
       setStatusUI("starting");
       if (config.mode === "worker") {
         await workerRequest("/api/start", "POST");
       } else {
-        if (!activeCodespaceName) await resolveOwnerCodespace();
+        if (wasMissing) {
+          const target = (config.repo || DEFAULT_REPO).trim();
+          const created = await githubRequest(`/repos/${target}/codespaces`, "POST", { ref: "main" });
+          activeCodespaceName = created.name || null;
+          showToast("تم إنشاء Codespace جديد! جاري تجهيز وتشغيل السيرفر...");
+          schedulePoll(5000);
+          return;
+        }
+        if (!activeCodespaceName) {
+          try {
+            await resolveOwnerCodespace();
+          } catch (lookupErr) {
+            if (lookupErr.code === "NO_CODESPACE") {
+              const target = (config.repo || DEFAULT_REPO).trim();
+              const created = await githubRequest(`/repos/${target}/codespaces`, "POST", { ref: "main" });
+              activeCodespaceName = created.name || null;
+              showToast("تم إنشاء Codespace جديد! جاري تجهيز وتشغيل السيرفر...");
+              schedulePoll(5000);
+              return;
+            }
+            throw lookupErr;
+          }
+        }
         await githubRequest(`/user/codespaces/${encodeURIComponent(activeCodespaceName)}/start`, "POST");
       }
       showToast("تم إرسال أمر تشغيل السيرفر!");
       schedulePoll(4000);
     } catch (err) {
-      setStatusUI("sleeping");
+      setStatusUI(err.code === "NO_CODESPACE" ? "missing" : "sleeping");
       showToast(err.message || "فشل تشغيل السيرفر", true);
     }
   }
