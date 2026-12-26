@@ -230,16 +230,25 @@
   async function fetchLivePlayers(ip) {
     if (!ip || ip.includes("demo-server")) {
       el.playersValue.textContent = config.mode === "demo" && currentState === "online" ? "0 / 20" : "—";
+      if (config.mode !== "demo" && currentState === "online") {
+        el.statusText.textContent = "الـ Codespace شغال (أضف الـ IP لفحص ماينكرافت)";
+      }
       return;
     }
     try {
       const res = await fetch(`https://api.mcsrvstat.us/3/${encodeURIComponent(ip)}`);
       if (!res.ok) return;
       const data = await res.json();
-      if (data.online && data.players) {
-        el.playersValue.textContent = `${data.players.online ?? 0} / ${data.players.max ?? 20}`;
+      if (currentState !== "online") return;
+      if (data.online) {
+        el.statusBadge.dataset.state = "online";
+        el.statusText.textContent = "السيرفر شغال ومتاح";
+        el.playersValue.textContent = `${data.players?.online ?? 0} / ${data.players?.max ?? 20}`;
       } else {
-        el.playersValue.textContent = "يقلع...";
+        el.statusBadge.dataset.state = "starting";
+        el.statusText.textContent = "الـ Codespace شغال — ماينكرافت مقفول";
+        el.playersValue.textContent = "مقفول / يقلع";
+        el.startBtn.innerHTML = `<span>الـ Codespace شغال — ماينكرافت ما يردش</span>`;
       }
     } catch {
       el.playersValue.textContent = "—";
