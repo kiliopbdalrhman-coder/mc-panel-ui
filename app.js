@@ -55,8 +55,37 @@
     cfgPin: document.getElementById("cfgPin"),
     cfgRepo: document.getElementById("cfgRepo"),
     cfgToken: document.getElementById("cfgToken"),
+    errorBanner: document.getElementById("errorBanner"),
     toast: document.getElementById("toast"),
   };
+
+  function showErrorBanner(msg) {
+    if (!el.errorBanner) return;
+    if (!msg) {
+      el.errorBanner.style.display = "none";
+      el.errorBanner.textContent = "";
+      return;
+    }
+    el.errorBanner.style.display = "block";
+    el.errorBanner.textContent = msg;
+  }
+
+  function cleanToken(raw) {
+    return String(raw || "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .replace(/^(Bearer|token)\s+/i, "")
+      .replace(/\s+/g, "");
+  }
+
+  function cleanRepo(raw) {
+    let s = String(raw || "").trim();
+    s = s.replace(/^https?:\/\/(www\.)?github\.com\//i, "");
+    s = s.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
+    if (!s) return DEFAULT_REPO;
+    if (!s.includes("/")) return `kiliopbdalrhman-coder/${s}`;
+    return s;
+  }
 
   function loadConfig() {
     try {
@@ -386,7 +415,7 @@
         await workerRequest("/api/start", "POST");
       } else {
         if (wasMissing) {
-          const target = (config.repo || DEFAULT_REPO).trim();
+          const target = cleanRepo(config.repo);
           const created = await githubRequest(`/repos/${target}/codespaces`, "POST", { ref: "main" });
           activeCodespaceName = created.name || null;
           showToast("تم إنشاء Codespace جديد! جاري تجهيز وتشغيل السيرفر...");
@@ -398,7 +427,7 @@
             await resolveOwnerCodespace();
           } catch (lookupErr) {
             if (lookupErr.code === "NO_CODESPACE") {
-              const target = (config.repo || DEFAULT_REPO).trim();
+              const target = cleanRepo(config.repo);
               const created = await githubRequest(`/repos/${target}/codespaces`, "POST", { ref: "main" });
               activeCodespaceName = created.name || null;
               showToast("تم إنشاء Codespace جديد! جاري تجهيز وتشغيل السيرفر...");
@@ -505,8 +534,8 @@
       serverIp: el.cfgIp.value.trim(),
       workerUrl: el.cfgWorkerUrl.value.trim(),
       pin: el.cfgPin.value.trim(),
-      repo: el.cfgRepo.value.trim() || DEFAULT_REPO,
-      token: el.cfgToken.value.trim(),
+      repo: cleanRepo(el.cfgRepo.value),
+      token: cleanToken(el.cfgToken.value),
     };
 
     if (next.mode === "worker" && !next.workerUrl) {
